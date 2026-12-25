@@ -321,7 +321,6 @@ class ResetPasswordRequest(BaseModel):
     name: str
     username: str
     phone: str
-    birth_date: date
     new_password: str = Field(min_length=8, max_length=64)
 
     @field_validator("new_password")
@@ -1366,11 +1365,11 @@ def chat(
 
 @app.post("/reset-password/check-account")
 def check_account(request: AccountCheckRequest):
-    username = request.username.strip()
+    username = request.username.strip().lower()
     phone = request.phone.strip()
     name = request.name.strip()
 
-    if not username or not phone:
+    if not username or not phone or not name:
         raise HTTPException(
             status_code=400,
             detail="아이디와 전화번호를 입력해 주세요.",
@@ -1411,7 +1410,7 @@ def check_account(request: AccountCheckRequest):
 
 @app.post("/reset-password")
 def reset_password(request: ResetPasswordRequest):
-    username = request.username.strip()
+    username = request.username.strip().lower()
     phone = request.phone.strip()
     name = request.name.strip()
     
@@ -1454,10 +1453,18 @@ def reset_password(request: ResetPasswordRequest):
             params,
         ).first()
 
-    if updated_student is None:
-        raise HTTPException(
-            status_code=404,
-            detail="아이디 또는 전화번호가 일치하지 않습니다.",
+        if updated_student is None:
+            raise HTTPException(
+                status_code=404,
+                detail="아이디 또는 전화번호가 일치하지 않습니다.",
+            )
+
+        connection.execute(
+            text("""
+                DELETE FROM refresh_tokens
+                WHERE student_id = :student_id
+            """),
+            {"student_id": updated_student[0]},
         )
 
     return {

@@ -53,3 +53,86 @@ def test_sensitive_response_is_not_cached(client):
     response = client.post("/register", json={})
     assert response.status_code == 422
     assert "no-store" in response.headers["cache-control"]
+
+
+def test_reset_password_succeeds_without_birth_date_and_revokes_tokens(api, client, monkeypatch):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    old_hash = api.password_hasher.hash("OldPass123!")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, phone TEXT NOT NULL, password_hash TEXT NOT NULL, updated_at TEXT)"
+        ))
+        conn.execute(text(
+            "CREATE TABLE refresh_tokens (id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL, manager_id INTEGER, student_id INTEGER)"
+        ))
+        conn.execute(
+            text("INSERT INTO students (id, name, username, phone, password_hash) VALUES (1, '홍길동', 'student@example.com', '01012345678', :pw)"),
+            {"pw": old_hash},
+        )
+        conn.execute(text("INSERT INTO refresh_tokens (id, token_hash, student_id) VALUES (1, 'tok1', 1), (2, 'tok2', 2)"))
+
+    monkeypatch.setattr(api, "engine", engine)
+    try:
+        check_resp = client.post("/reset-password/check-account", json={
+            "name": "홍길동",
+            "username": " STUDENT@EXAMPLE.COM ",
+            "phone": "01012345678",
+        })
+        assert check_resp.status_code == 200
+        assert check_resp.json()["verified"] is True
+
+        reset_resp = client.post("/reset-password", json={
+            "name": "홍길동",
+            "username": " STUDENT@EXAMPLE.COM ",
+            "phone": "01012345678",
+            "new_password": "NewPassword1!",
+        })
+        assert reset_resp.status_code == 200
+        assert "no-store" in reset_resp.headers["cache-control"]
+
+        with engine.connect() as conn:
+            new_hash = conn.execute(text("SELECT password_hash FROM students WHERE id = 1")).scalar_one()
+            remaining_tokens = conn.execute(text("SELECT student_id FROM refresh_tokens ORDER BY id")).scalars().all()
+
+        assert api.password_hasher.verify("NewPassword1!", new_hash)
+        assert remaining_tokens == [2]
+    finally:
+        engine.dispose()
+
+
+def test_reset_password_returns_404_when_account_not_found(api, client, monkeypatch):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, phone TEXT NOT NULL, password_hash TEXT NOT NULL, updated_at TEXT)"
+        ))
+        conn.execute(text(
+            "CREATE TABLE refresh_tokens (id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL, manager_id INTEGER, student_id INTEGER)"
+        ))
+
+    monkeypatch.setattr(api, "engine", engine)
+    try:
+        resp = client.post("/reset-password", json={
+            "name": "없는학생",
+            "username": "missing@example.com",
+            "phone": "01099998888",
+            "new_password": "NewPassword1!",
+        })
+        assert resp.status_code == 404
+    finally:
+        engine.dispose()
+
